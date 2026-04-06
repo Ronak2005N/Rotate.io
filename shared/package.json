@@ -1,0 +1,7 @@
+{
+  "name": "rotate-io-shared",
+  "version": "1.0.0",
+  "description": "Shared types and constants for Rotate.io",
+  "main": "index.ts",
+  "types": "index.ts"
+}

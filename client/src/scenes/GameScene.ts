@@ -87,18 +87,20 @@ export class GameScene extends Phaser.Scene {
   private isAttacking: boolean = false;
   private buildMode: WallType | null = null;
   private buildPreview: Phaser.GameObjects.Rectangle | null = null;
+  private isBuildDragActive: boolean = false;
 
+  private terrainTileContainer!: Phaser.GameObjects.Container;
   private tileLayer!: Phaser.GameObjects.Graphics;
+  private terrainTilePool: Phaser.GameObjects.Image[] = [];
+  private terrainTiles: Map<string, Phaser.GameObjects.Image> = new Map();
   private lastMapRenderKey: string = '';
+  private readonly stoneTerrainPatternScale: number = 0.62;
   private weaponText!: Phaser.GameObjects.Text;
   private ownedWeaponsText!: Phaser.GameObjects.Text;
   private healthText!: Phaser.GameObjects.Text;
   private controlsHintText!: Phaser.GameObjects.Text;
   private hudHealthBar!: Phaser.GameObjects.Rectangle;
   private hudHealthBarBg!: Phaser.GameObjects.Rectangle;
-  private xpBar!: Phaser.GameObjects.Rectangle;
-  private xpBarBg!: Phaser.GameObjects.Rectangle;
-  private xpText!: Phaser.GameObjects.Text;
   private leaderboardText!: Phaser.GameObjects.Text;
   private streakAnnouncementText!: Phaser.GameObjects.Text;
   private resourceText!: Phaser.GameObjects.Text;
@@ -127,6 +129,19 @@ export class GameScene extends Phaser.Scene {
     super({ key: 'GameScene' });
   }
 
+  public preload(): void {
+    this.load.image('spear', '/spear.png');
+    this.load.image('pistol', '/pistol.png');
+    this.load.image('m4', '/m4.png');
+    this.load.image('bandage', '/bandage.png');
+    this.load.image('medkit', '/medkit.png');
+    this.load.image('tree', '/tree.png');
+    this.load.image('stoneNode', '/stone.png');
+    this.load.image('bushTexture', '/bush.png');
+    this.load.image('woodTexture', '/wood-texture.png');
+    this.load.image('stoneTexture', '/cobblestone-texture.png');
+  }
+
   public create(): void {
     this.cursors = this.input.keyboard!.createCursorKeys();
     this.wasd = {
@@ -145,25 +160,36 @@ export class GameScene extends Phaser.Scene {
     this.buildKey2 = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.rightButtonDown()) {
+        this.setBuildMode(null);
+        return;
+      }
+
       if (pointer.leftButtonDown()) {
         if (this.buildMode) {
-          this.tryPlaceBuild();
+          this.isBuildDragActive = true;
+          this.updateBuildPreview();
         } else {
           this.isAttacking = true;
         }
       }
-      if (pointer.rightButtonDown()) {
-        this.buildMode = null;
-        if (this.buildPreview) { this.buildPreview.destroy(); this.buildPreview = null; }
-      }
     });
 
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
-      if (!pointer.leftButtonDown()) this.isAttacking = false;
+      if (pointer.button === 0 && this.buildMode && this.isBuildDragActive) {
+        this.tryPlaceBuild();
+        this.isBuildDragActive = false;
+        return;
+      }
+
+      if (pointer.button === 0) {
+        this.isAttacking = false;
+      }
     });
     this.input.setDefaultCursor('none');
 
-    this.tileLayer = this.add.graphics();
+    this.terrainTileContainer = this.add.container(0, 0).setDepth(-5);
+    this.tileLayer = this.add.graphics().setDepth(-4);
     this.physics.world.setBounds(0, 0, WORLD_PIXEL_WIDTH, WORLD_PIXEL_HEIGHT);
     this.cameras.main.setBounds(0, 0, WORLD_PIXEL_WIDTH, WORLD_PIXEL_HEIGHT);
     this.cameras.main.setZoom(this.worldZoom);
@@ -172,7 +198,10 @@ export class GameScene extends Phaser.Scene {
     this.uiCamera = this.cameras.add(0, 0, this.scale.width, this.scale.height);
     this.uiCamera.setScroll(0, 0);
     this.uiCamera.setZoom(1);
+    this.uiCamera.ignore(this.terrainTileContainer);
     this.uiCamera.ignore(this.tileLayer);
+
+    this.buildTerrainTileTextures();
 
     this.createUI();
     this.configureUiCamera();
@@ -206,10 +235,8 @@ export class GameScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.networkManager.clearHandlers();
 
-      if (this.buildPreview) {
-        this.buildPreview.destroy();
-        this.buildPreview = null;
-      }
+      this.clearBuildPreview();
+      this.isBuildDragActive = false;
 
       for (const bullet of this.bullets.values()) {
         bullet.destroy();
@@ -220,6 +247,16 @@ export class GameScene extends Phaser.Scene {
         pooled.destroy();
       }
       this.bulletPool = [];
+
+      for (const tile of this.terrainTiles.values()) {
+        tile.destroy();
+      }
+      this.terrainTiles.clear();
+
+      for (const pooledTile of this.terrainTilePool) {
+        pooledTile.destroy();
+      }
+      this.terrainTilePool = [];
     });
 
     this.lastInputTime = 0;
@@ -228,9 +265,18 @@ export class GameScene extends Phaser.Scene {
   private createUI(): void {
     this.weaponText = this.add.text(10, 10, 'Weapon: Spear', { fontSize: '14px', color: '#ffffff', stroke: '#000000', strokeThickness: 3 }).setScrollFactor(0).setDepth(1000);
     this.ownedWeaponsText = this.add.text(10, 30, 'Owned: Spear', { fontSize: '12px', color: '#8fd3ff', stroke: '#000000', strokeThickness: 2 }).setScrollFactor(0).setDepth(1000);
-    this.healthText = this.add.text(10, 48, 'Health: 100', { fontSize: '14px', color: '#00ff00', stroke: '#000000', strokeThickness: 3 }).setScrollFactor(0).setDepth(1000);
-    this.hudHealthBarBg = this.add.rectangle(150, 68, 220, 10, 0x111111).setScrollFactor(0).setDepth(1000).setOrigin(0, 0.5);
-    this.hudHealthBar = this.add.rectangle(152, 68, 216, 6, 0x00ff00).setScrollFactor(0).setDepth(1000).setOrigin(0, 0.5);
+    this.healthText = this.add.text(this.cameras.main.width / 2, this.cameras.main.height - 28, 'Health: 100', { fontSize: '14px', color: '#00ff00', stroke: '#000000', strokeThickness: 3 })
+      .setScrollFactor(0)
+      .setDepth(1002)
+      .setOrigin(0.5, 1);
+    this.hudHealthBarBg = this.add.rectangle(this.cameras.main.width / 2 - 180, this.cameras.main.height - 18, 360, 12, 0x0a0a0a)
+      .setScrollFactor(0)
+      .setDepth(1000)
+      .setOrigin(0, 0.5);
+    this.hudHealthBar = this.add.rectangle(this.cameras.main.width / 2 - 178, this.cameras.main.height - 18, 356, 8, 0x00ff00)
+      .setScrollFactor(0)
+      .setDepth(1001)
+      .setOrigin(0, 0.5);
     this.resourceText = this.add.text(10, 82, 'Wood: 0 | Stone: 0 | Metal: 0', { fontSize: '12px', color: '#ffcc00', stroke: '#000000', strokeThickness: 2 }).setScrollFactor(0).setDepth(1000);
     this.medText = this.add.text(10, 100, 'Meds: None', { fontSize: '12px', color: '#ff6666', stroke: '#000000', strokeThickness: 2 }).setScrollFactor(0).setDepth(1000);
     this.matchTimerText = this.add.text(this.cameras.main.width - 16, 14, 'Time: --:--', {
@@ -249,21 +295,6 @@ export class GameScene extends Phaser.Scene {
       backgroundColor: '#f2f2f2',
       padding: { x: 8, y: 4 },
     }).setScrollFactor(0).setDepth(1000);
-
-    this.xpBarBg = this.add.rectangle(this.cameras.main.width / 2 - 180, this.cameras.main.height - 18, 360, 12, 0x0a0a0a)
-      .setScrollFactor(0)
-      .setDepth(1000)
-      .setOrigin(0, 0.5);
-    this.xpBar = this.add.rectangle(this.cameras.main.width / 2 - 178, this.cameras.main.height - 18, 356, 8, 0x33a1ff)
-      .setScrollFactor(0)
-      .setDepth(1001)
-      .setOrigin(0, 0.5);
-    this.xpText = this.add.text(this.cameras.main.width / 2, this.cameras.main.height - 34, 'Level 1 | XP 0/100', {
-      fontSize: '12px',
-      color: '#9bd0ff',
-      stroke: '#000000',
-      strokeThickness: 2,
-    }).setScrollFactor(0).setDepth(1002).setOrigin(0.5);
 
     this.leaderboardText = this.add.text(12, this.cameras.main.height - 12, 'Leaderboard', {
       fontSize: '12px',
@@ -314,9 +345,6 @@ export class GameScene extends Phaser.Scene {
       this.resourceText,
       this.medText,
       this.matchTimerText,
-      this.xpBar,
-      this.xpBarBg,
-      this.xpText,
       this.leaderboardText,
       this.streakAnnouncementText,
       this.healingBar,
@@ -462,6 +490,7 @@ export class GameScene extends Phaser.Scene {
   private createPlayerSprite(state: PlayerState): void {
     if (this.players.has(state.id)) return;
     const sprite = new PlayerSprite(this, state, state.id === this.localPlayerId);
+    sprite.setDepth(10);
     sprite.setScale(this.playerVisualScale);
     this.ignoreFromUiCamera(sprite);
     sprite.setPlayerLabel(state.id === this.localPlayerId ? 'You' : state.name);
@@ -521,6 +550,7 @@ export class GameScene extends Phaser.Scene {
   private createResourceNodeSprite(state: ResourceNodeState): void {
     if (!this.resourceNodes.has(state.id)) {
       const sprite = new ResourceNodeSprite(this, state);
+      sprite.setDepth(5);
       this.resourceNodes.set(state.id, sprite);
       this.ignoreFromUiCamera(sprite);
     }
@@ -719,11 +749,6 @@ export class GameScene extends Phaser.Scene {
     const ms = lp.meds.length > 0 ? lp.meds.map(m => `${MED_STATS[m.type].name}x${m.count}`).join(', ') : 'None';
     this.medText.setText(`Meds: ${ms}`);
 
-    const xpRatio = Math.max(0, Math.min(1, lp.xp / Math.max(1, lp.xpToNextLevel)));
-    this.xpBarBg.setVisible(true);
-    this.xpBar.setScale(xpRatio, 1);
-    this.xpText.setText(`Level ${lp.level} | XP ${lp.xp}/${lp.xpToNextLevel} | Evo ${lp.evolutionPoints}`);
-
     const secondsLeft = Math.max(0, Math.ceil(state.matchTimeRemainingMs / 1000));
     const mins = Math.floor(secondsLeft / 60).toString().padStart(2, '0');
     const secs = (secondsLeft % 60).toString().padStart(2, '0');
@@ -769,15 +794,225 @@ export class GameScene extends Phaser.Scene {
 
     this.lastMapRenderKey = renderKey;
     this.tileLayer.clear();
+    this.tileLayer.lineStyle(1, 0x000000, 0.12);
+    const visibleTerrainKeys = new Set<string>();
 
     for (let y = sy; y < ey; y++) {
       for (let x = sx; x < ex; x++) {
         const t = this.mapData.tiles[y][x];
-        const c = t === TerrainType.GRASS ? 0x4a7c23 : t === TerrainType.WATER ? 0x2980b9 : 0x7f8c8d;
-        this.tileLayer.fillStyle(c).fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-        this.tileLayer.lineStyle(1, 0x000000, 0.1).strokeRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        const tileX = x * TILE_SIZE;
+        const tileY = y * TILE_SIZE;
+        const terrainTextureKey = this.getTerrainTextureKey(t);
+
+        if (terrainTextureKey) {
+          const key = `${x},${y}`;
+          visibleTerrainKeys.add(key);
+
+          let tile = this.terrainTiles.get(key);
+          if (!tile) {
+            tile = this.acquireTerrainTile(terrainTextureKey);
+            this.terrainTiles.set(key, tile);
+          }
+
+          if (tile.texture.key !== terrainTextureKey) {
+            tile.setTexture(terrainTextureKey);
+          }
+
+          tile.setPosition(tileX, tileY);
+          tile.setDisplaySize(TILE_SIZE, TILE_SIZE);
+          tile.setTint(this.getTerrainTint(x, y, terrainTextureKey));
+        } else {
+          const c =
+            t === TerrainType.GRASS
+              ? 0x4a7c23
+              : t === TerrainType.WATER
+                ? 0x2980b9
+                : t === TerrainType.BUSH
+                  ? 0x3f6f2c
+                  : 0x7f8c8d;
+          this.tileLayer.fillStyle(c, 1).fillRect(tileX, tileY, TILE_SIZE, TILE_SIZE);
+        }
+
+        this.tileLayer.strokeRect(tileX, tileY, TILE_SIZE, TILE_SIZE);
       }
     }
+
+    for (const [tileKey, tile] of Array.from(this.terrainTiles.entries())) {
+      if (visibleTerrainKeys.has(tileKey)) {
+        continue;
+      }
+
+      tile.setVisible(false);
+      tile.clearTint();
+      this.terrainTilePool.push(tile);
+      this.terrainTiles.delete(tileKey);
+    }
+  }
+
+  private getTerrainTextureKey(terrain: TerrainType): string | null {
+    if (terrain === TerrainType.ROCK) {
+      return 'stoneTerrainTile';
+    }
+
+    if (terrain === TerrainType.BUSH) {
+      return 'bushTerrainTile';
+    }
+
+    return null;
+  }
+
+  private buildTerrainTileTextures(): void {
+    this.createRepeatedTerrainTexture('stoneTerrainTile', 'stoneTexture', this.stoneTerrainPatternScale);
+    this.createBushTerrainTexture('bushTerrainTile', 'bushTexture');
+  }
+
+  private createBushTerrainTexture(textureKey: string, sourceTextureKey: string): void {
+    if (this.textures.exists(textureKey)) {
+      return;
+    }
+
+    const sourceTexture = this.textures.get(sourceTextureKey);
+    const sourceImage = sourceTexture?.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
+    const canvasTexture = this.textures.createCanvas(textureKey, TILE_SIZE, TILE_SIZE);
+    if (!canvasTexture) {
+      return;
+    }
+
+    const context = canvasTexture.getContext();
+    context.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+    context.imageSmoothingEnabled = false;
+    context.fillStyle = '#4a7c23';
+    context.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+
+    if (!sourceImage) {
+      canvasTexture.refresh();
+      return;
+    }
+
+    const srcWidth = (sourceImage as any).width as number;
+    const srcHeight = (sourceImage as any).height as number;
+
+    const sampleCanvas = document.createElement('canvas');
+    sampleCanvas.width = srcWidth;
+    sampleCanvas.height = srcHeight;
+    const sampleContext = sampleCanvas.getContext('2d');
+    if (!sampleContext) {
+      context.drawImage(sourceImage, 0, 0, srcWidth, srcHeight, 0, 0, TILE_SIZE, TILE_SIZE);
+      canvasTexture.refresh();
+      return;
+    }
+
+    sampleContext.imageSmoothingEnabled = false;
+    sampleContext.drawImage(sourceImage, 0, 0, srcWidth, srcHeight);
+    const imageData = sampleContext.getImageData(0, 0, srcWidth, srcHeight);
+    const pixels = imageData.data;
+
+    let minX = srcWidth;
+    let minY = srcHeight;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < srcHeight; y++) {
+      for (let x = 0; x < srcWidth; x++) {
+        const idx = (y * srcWidth + x) * 4;
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+
+        const maxChannel = Math.max(r, g, b);
+        const minChannel = Math.min(r, g, b);
+        const saturation = maxChannel === 0 ? 0 : (maxChannel - minChannel) / maxChannel;
+        const isBushPixel = g > r + 16 && g > b + 10 && g >= 45 && saturation > 0.17;
+
+        if (isBushPixel) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        } else {
+          pixels[idx + 3] = 0;
+        }
+      }
+    }
+
+    if (maxX >= minX && maxY >= minY) {
+      sampleContext.clearRect(0, 0, srcWidth, srcHeight);
+      sampleContext.putImageData(imageData, 0, 0);
+
+      const cropWidth = maxX - minX + 1;
+      const cropHeight = maxY - minY + 1;
+      context.drawImage(sampleCanvas, minX, minY, cropWidth, cropHeight, 0, 0, TILE_SIZE, TILE_SIZE);
+    } else {
+      context.drawImage(sourceImage, 0, 0, srcWidth, srcHeight, 0, 0, TILE_SIZE, TILE_SIZE);
+    }
+
+    canvasTexture.refresh();
+  }
+
+  private createRepeatedTerrainTexture(textureKey: string, sourceTextureKey: string, patternScale: number): void {
+    if (this.textures.exists(textureKey)) {
+      return;
+    }
+
+    const sourceTexture = this.textures.get(sourceTextureKey);
+    const sourceImage = sourceTexture?.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
+    const canvasTexture = this.textures.createCanvas(textureKey, TILE_SIZE, TILE_SIZE);
+    if (!canvasTexture) {
+      return;
+    }
+    const context = canvasTexture.getContext();
+
+    if (!sourceImage) {
+      context.fillStyle = '#5d5d5d';
+      context.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+      canvasTexture.refresh();
+      return;
+    }
+
+    const srcWidth = (sourceImage as any).width as number;
+    const srcHeight = (sourceImage as any).height as number;
+    const cropSize = Math.max(1, Math.floor(Math.min(srcWidth, srcHeight) * Phaser.Math.Clamp(patternScale, 0.1, 1)));
+    const cropX = Math.floor((srcWidth - cropSize) / 2);
+    const cropY = Math.floor((srcHeight - cropSize) / 2);
+    context.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+
+    // Draw one texture sample per map cell (no internal 2x2 repeats inside a tile).
+    context.drawImage(sourceImage, cropX, cropY, cropSize, cropSize, 0, 0, TILE_SIZE, TILE_SIZE);
+
+    canvasTexture.refresh();
+  }
+
+  private acquireTerrainTile(textureKey: string): Phaser.GameObjects.Image {
+    let tile = this.terrainTilePool.pop();
+
+    if (!tile) {
+      tile = this.add.image(0, 0, textureKey).setOrigin(0, 0);
+      this.terrainTileContainer.add(tile);
+    }
+
+    tile.setVisible(true);
+    if (tile.texture.key !== textureKey) {
+      tile.setTexture(textureKey);
+    }
+
+    return tile;
+  }
+
+  private getTerrainTint(tileX: number, tileY: number, textureKey: string): number {
+    const hash = ((tileX * 73856093) ^ (tileY * 19349663)) >>> 0;
+    const variation = (hash % 18) - 9;
+
+    if (textureKey === 'stoneTerrainTile') {
+      const channel = Phaser.Math.Clamp(228 + variation, 205, 255);
+      return Phaser.Display.Color.GetColor(channel, channel, channel);
+    }
+
+    if (textureKey === 'bushTerrainTile') {
+      return 0xffffff;
+    }
+
+    const channel = Phaser.Math.Clamp(236 + variation, 205, 255);
+    return Phaser.Display.Color.GetColor(channel, channel, channel);
   }
 
   private worldToMinimap(x: number, y: number): { x: number; y: number; inside: boolean } {
@@ -800,6 +1035,8 @@ export class GameScene extends Phaser.Scene {
 
     const now = Date.now();
     const blinkOn = Math.floor(now / 120) % 2 === 0;
+    const localPlayer = this.latestState.players.find((player) => player.id === this.localPlayerId);
+    const localInBush = !!localPlayer && this.isWorldPositionInBush(localPlayer.x, localPlayer.y);
 
     for (const player of this.latestState.players) {
       const dot = this.worldToMinimap(player.x, player.y);
@@ -811,12 +1048,30 @@ export class GameScene extends Phaser.Scene {
         continue;
       }
 
+      if (this.isWorldPositionInBush(player.x, player.y) && !localInBush) {
+        continue;
+      }
+
       const shooting = (this.playerShootingUntil.get(player.id) || 0) > now;
       if (shooting && !blinkOn) {
         continue;
       }
       this.minimapGraphics.fillStyle(0xff4d4d, shooting ? 1 : 0.85);
       this.minimapGraphics.fillCircle(dot.x, dot.y, shooting ? 3.6 : 3);
+    }
+
+    for (const resourceNode of this.latestState.resourceNodes) {
+      if (resourceNode.depleted) continue;
+      if (resourceNode.resourceType !== ResourceType.WOOD && resourceNode.resourceType !== ResourceType.STONE) {
+        continue;
+      }
+
+      const dot = this.worldToMinimap(resourceNode.x, resourceNode.y);
+      if (!dot.inside) continue;
+
+      const isTree = resourceNode.resourceType === ResourceType.WOOD;
+      this.minimapGraphics.fillStyle(isTree ? 0x9c6a35 : 0x8f969f, 0.9);
+      this.minimapGraphics.fillCircle(dot.x, dot.y, isTree ? 2.8 : 2.5);
     }
 
     for (const [lootId, lootSprite] of this.lootItems) {
@@ -1025,18 +1280,86 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    const worldPoint = this.cameras.main.getWorldPoint(this.input.activePointer.x, this.input.activePointer.y);
+    const candidate = this.getBuildPlacementCandidate();
+    if (!candidate || !candidate.valid) {
+      return;
+    }
+
     this.pendingBuildPlacement = {
       wallType: this.buildMode,
-      tileX: Math.floor(worldPoint.x / TILE_SIZE),
-      tileY: Math.floor(worldPoint.y / TILE_SIZE),
+      tileX: candidate.tileX,
+      tileY: candidate.tileY,
     };
+  }
 
-    this.buildMode = null;
-    if (this.buildPreview) {
-      this.buildPreview.destroy();
-      this.buildPreview = null;
+  private setBuildMode(wallType: WallType | null): void {
+    this.buildMode = wallType;
+    this.isBuildDragActive = false;
+    if (wallType !== null) {
+      this.isAttacking = false;
     }
+    this.clearBuildPreview();
+  }
+
+  private clearBuildPreview(): void {
+    if (!this.buildPreview) {
+      return;
+    }
+
+    this.buildPreview.destroy();
+    this.buildPreview = null;
+  }
+
+  private getBuildPlacementCandidate(): { tileX: number; tileY: number; valid: boolean } | null {
+    if (!this.buildMode || !this.mapData) {
+      return null;
+    }
+
+    const worldPoint = this.cameras.main.getWorldPoint(this.input.activePointer.x, this.input.activePointer.y);
+    const tileX = Math.floor(worldPoint.x / TILE_SIZE);
+    const tileY = Math.floor(worldPoint.y / TILE_SIZE);
+
+    const inBounds =
+      tileX >= 0 &&
+      tileY >= 0 &&
+      tileX < this.mapData.width &&
+      tileY < this.mapData.height;
+
+    let valid = false;
+    if (inBounds) {
+      const terrain = this.mapData.tiles[tileY][tileX];
+      const onBuildableSurface = terrain === TerrainType.GRASS || terrain === TerrainType.BUSH;
+      const blockedByWall = (this.latestState?.walls ?? []).some((wall) => wall.tileX === tileX && wall.tileY === tileY);
+      const localState = this.localPlayerState;
+      const notOverlappingPlayer = !localState || !this.doesTileOverlapPlayerBounds(tileX, tileY, localState.x, localState.y);
+      const canAfford = !!localState &&
+        Object.entries(WALL_STATS[this.buildMode].cost).every(
+          ([resource, amount]) => localState.resources[resource as ResourceType] >= amount
+        );
+      valid = onBuildableSurface && !blockedByWall && canAfford && notOverlappingPlayer;
+    }
+
+    return { tileX, tileY, valid };
+  }
+
+  private doesTileOverlapPlayerBounds(tileX: number, tileY: number, playerX: number, playerY: number): boolean {
+    const halfSize = PLAYER_SIZE / 2;
+    const playerMinX = playerX - halfSize;
+    const playerMaxX = playerX + halfSize;
+    const playerMinY = playerY - halfSize;
+    const playerMaxY = playerY + halfSize;
+
+    const wallMinX = tileX * TILE_SIZE;
+    const wallMaxX = wallMinX + TILE_SIZE;
+    const wallMinY = tileY * TILE_SIZE;
+    const wallMaxY = wallMinY + TILE_SIZE;
+
+    return (
+      playerMinX < wallMaxX &&
+      playerMaxX > wallMinX &&
+      playerMinY < wallMaxY &&
+      playerMaxY > wallMinY
+    );
   }
 
   public update(_time: number, delta: number): void {
@@ -1048,6 +1371,7 @@ export class GameScene extends Phaser.Scene {
     this.drawAimLaser();
     this.drawCrosshair(dt);
     this.applyEntityCulling();
+    this.updateBushStealthVisuals();
 
     this.minimapRefreshCooldown -= dt;
     if (this.minimapRefreshCooldown <= 0) {
@@ -1093,15 +1417,83 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private isWorldPositionInBush(x: number, y: number): boolean {
+    if (!this.mapData) {
+      return false;
+    }
+
+    const tileX = Math.floor(x / TILE_SIZE);
+    const tileY = Math.floor(y / TILE_SIZE);
+
+    if (tileX < 0 || tileY < 0 || tileX >= this.mapData.width || tileY >= this.mapData.height) {
+      return false;
+    }
+
+    return this.mapData.tiles[tileY][tileX] === TerrainType.BUSH;
+  }
+
+  private updateBushStealthVisuals(): void {
+    if (!this.latestState || !this.localPlayerId) {
+      return;
+    }
+
+    const localPlayerState = this.latestState.players.find((player) => player.id === this.localPlayerId);
+    const localInBush = !!localPlayerState && this.isWorldPositionInBush(localPlayerState.x, localPlayerState.y);
+
+    for (const playerState of this.latestState.players) {
+      const sprite = this.players.get(playerState.id);
+      if (!sprite || playerState.id === this.localPlayerId) {
+        continue;
+      }
+
+      if (playerState.health <= 0) {
+        continue;
+      }
+
+      const inBush = this.isWorldPositionInBush(playerState.x, playerState.y);
+      if (inBush && !localInBush) {
+        // Enemies outside bushes should not see hidden players at all.
+        sprite.setAlpha(0);
+        continue;
+      }
+
+      if (this.tweens.isTweening(sprite)) {
+        continue;
+      }
+
+      if (inBush) {
+        sprite.setAlpha(0.45);
+      } else {
+        sprite.setAlpha(1);
+      }
+    }
+  }
+
   private updateBuildPreview(): void {
-    if (!this.buildMode) return;
-    const wp = this.cameras.main.getWorldPoint(this.input.activePointer.x, this.input.activePointer.y);
-    const tx = Math.floor(wp.x / TILE_SIZE), ty = Math.floor(wp.y / TILE_SIZE);
+    if (!this.buildMode) {
+      this.clearBuildPreview();
+      return;
+    }
+
+    const candidate = this.getBuildPlacementCandidate();
+    if (!candidate) {
+      this.clearBuildPreview();
+      return;
+    }
+
     if (!this.buildPreview) {
-      this.buildPreview = this.add.rectangle(0, 0, TILE_SIZE - 2, TILE_SIZE - 2, WALL_STATS[this.buildMode].color, 0.5).setStrokeStyle(2, 0xffffff).setDepth(500);
+      this.buildPreview = this.add.rectangle(0, 0, TILE_SIZE - 2, TILE_SIZE - 2, WALL_STATS[this.buildMode].color, 0.28).setStrokeStyle(2, 0xffffff, 0.95).setDepth(500);
       this.ignoreFromUiCamera(this.buildPreview);
     }
-    this.buildPreview.setPosition(tx * TILE_SIZE + TILE_SIZE / 2, ty * TILE_SIZE + TILE_SIZE / 2);
+
+    this.buildPreview.setPosition(candidate.tileX * TILE_SIZE + TILE_SIZE / 2, candidate.tileY * TILE_SIZE + TILE_SIZE / 2);
+    if (candidate.valid) {
+      this.buildPreview.setFillStyle(WALL_STATS[this.buildMode].color, 0.28);
+      this.buildPreview.setStrokeStyle(2, 0xffffff, 0.95);
+    } else {
+      this.buildPreview.setFillStyle(0xff3b30, 0.25);
+      this.buildPreview.setStrokeStyle(2, 0xff4d4d, 0.95);
+    }
   }
 
   private processInput(dt: number): void {
@@ -1115,16 +1507,16 @@ export class GameScene extends Phaser.Scene {
     if (lp) { const wp = this.cameras.main.getWorldPoint(this.input.activePointer.x, this.input.activePointer.y); rotation = Math.atan2(wp.y - lp.y, wp.x - lp.x); lp.setAimRotation(rotation); }
 
     let sw: WeaponType | null = null;
-    if (Phaser.Input.Keyboard.JustDown(this.weapon1Key)) sw = WeaponType.SPEAR;
-    else if (Phaser.Input.Keyboard.JustDown(this.weapon2Key)) sw = WeaponType.PISTOL;
-    else if (Phaser.Input.Keyboard.JustDown(this.weapon3Key)) sw = WeaponType.M14;
+    if (Phaser.Input.Keyboard.JustDown(this.weapon1Key)) { sw = WeaponType.SPEAR; this.setBuildMode(null); }
+    else if (Phaser.Input.Keyboard.JustDown(this.weapon2Key)) { sw = WeaponType.PISTOL; this.setBuildMode(null); }
+    else if (Phaser.Input.Keyboard.JustDown(this.weapon3Key)) { sw = WeaponType.M14; this.setBuildMode(null); }
 
     let heal: MedType | null = null;
     if (Phaser.Input.Keyboard.JustDown(this.healKey1)) heal = MedType.SMALL;
     else if (Phaser.Input.Keyboard.JustDown(this.healKey2)) heal = MedType.BIG;
 
-    if (Phaser.Input.Keyboard.JustDown(this.buildKey1)) { this.buildMode = this.buildMode === WallType.WEAK ? null : WallType.WEAK; if (!this.buildMode && this.buildPreview) { this.buildPreview.destroy(); this.buildPreview = null; } }
-    else if (Phaser.Input.Keyboard.JustDown(this.buildKey2)) { this.buildMode = this.buildMode === WallType.STRONG ? null : WallType.STRONG; if (!this.buildMode && this.buildPreview) { this.buildPreview.destroy(); this.buildPreview = null; } }
+    if (Phaser.Input.Keyboard.JustDown(this.buildKey1)) { this.setBuildMode(this.buildMode === WallType.WEAK ? null : WallType.WEAK); }
+    else if (Phaser.Input.Keyboard.JustDown(this.buildKey2)) { this.setBuildMode(this.buildMode === WallType.STRONG ? null : WallType.STRONG); }
 
     let build: WallType | null = null, btx: number | undefined, bty: number | undefined;
     if (this.pendingBuildPlacement) {

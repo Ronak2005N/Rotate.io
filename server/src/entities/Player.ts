@@ -83,6 +83,7 @@ export class Player {
   public weaponState: WeaponState;
   public isAttacking: boolean = false;
   public isDashing: boolean = false;
+  public meleeAttackId: number = 0;
 
   // Inventory
   public ownedWeapons: WeaponType[] = [WeaponType.SPEAR];
@@ -166,13 +167,14 @@ export class Player {
     return { combatActions, healingActions };
   }
 
-  public update(deltaTime: number): HealingAction | null {
+  public update(
+    deltaTime: number,
+    worldMap: WorldMap,
+    canMoveChecker?: (x: number, y: number) => boolean
+  ): HealingAction | null {
     this.updateTimers(deltaTime);
 
-    if (this.isDashing && this.dashTimer > 0) {
-      this.x += this.dashDirection.x * WEAPON_STATS[WeaponType.SPEAR].dashDistance * (deltaTime / WEAPON_STATS[WeaponType.SPEAR].dashDuration);
-      this.y += this.dashDirection.y * WEAPON_STATS[WeaponType.SPEAR].dashDistance * (deltaTime / WEAPON_STATS[WeaponType.SPEAR].dashDuration);
-    }
+    this.processDashMovement(deltaTime, worldMap, canMoveChecker);
 
     const healingAction = this.updateHealing(deltaTime);
 
@@ -314,6 +316,42 @@ export class Player {
     this.knockbackVy *= 0.9;
   }
 
+  private processDashMovement(deltaTime: number, worldMap: WorldMap, canMoveChecker?: (x: number, y: number) => boolean): void {
+    if (!this.isDashing || this.dashTimer <= 0) {
+      return;
+    }
+
+    const dashSpeed = WEAPON_STATS[WeaponType.SPEAR].dashDistance / WEAPON_STATS[WeaponType.SPEAR].dashDuration;
+    const moveX = this.dashDirection.x * dashSpeed * deltaTime;
+    const moveY = this.dashDirection.y * dashSpeed * deltaTime;
+    const nextX = this.x + moveX;
+    const nextY = this.y + moveY;
+    const halfSize = PLAYER_SIZE / 2;
+
+    const canMove = canMoveChecker
+      ? (x: number, y: number) => this.canMoveTo(x, y, worldMap) && canMoveChecker(x, y)
+      : (x: number, y: number) => this.canMoveTo(x, y, worldMap);
+
+    let blocked = false;
+
+    if (canMove(nextX, this.y)) {
+      this.x = this.clampX(nextX, halfSize);
+    } else {
+      blocked = true;
+    }
+
+    if (canMove(this.x, nextY)) {
+      this.y = this.clampY(nextY, halfSize);
+    } else {
+      blocked = true;
+    }
+
+    if (blocked) {
+      this.isDashing = false;
+      this.dashTimer = 0;
+    }
+  }
+
   private processMovement(input: PlayerInput, worldMap: WorldMap, canMoveChecker?: (x: number, y: number) => boolean): void {
     let dx = 0, dy = 0;
 
@@ -411,6 +449,7 @@ export class Player {
       this.isDashing = true;
       this.dashTimer = spearStats.dashDuration;
       this.dashDirection = { x: Math.cos(this.rotation), y: Math.sin(this.rotation) };
+      this.meleeAttackId += 1;
       return { type: 'melee', clientTimestamp };
     } else {
       const stats = WEAPON_STATS[this.currentWeapon];
@@ -713,7 +752,7 @@ export class Player {
     return this.invincibilityTimer > 0 || this.respawnImmunityTimer > 0;
   }
 
-  public getMeleeHitbox(): { x: number; y: number; width: number; height: number; angle: number } | null {
+  public getMeleeHitbox(): { x: number; y: number; width: number; height: number; angle: number; attackId: number } | null {
     if (this.currentWeapon !== WeaponType.SPEAR || !this.isAttacking) return null;
 
     const stats = WEAPON_STATS[WeaponType.SPEAR];
@@ -723,6 +762,7 @@ export class Player {
       width: stats.range,
       height: 20,
       angle: this.rotation,
+      attackId: this.meleeAttackId,
     };
   }
 

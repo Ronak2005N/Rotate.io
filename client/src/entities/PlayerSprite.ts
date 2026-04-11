@@ -13,7 +13,7 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
   private healthBar: Phaser.GameObjects.Rectangle;
   private healthBarBg: Phaser.GameObjects.Rectangle;
   private nameText: Phaser.GameObjects.Text;
-  private weaponGraphics: Phaser.GameObjects.Graphics;
+  private weaponSprite: Phaser.GameObjects.Sprite;
   private ammoText: Phaser.GameObjects.Text;
   private reloadBar: Phaser.GameObjects.Rectangle;
   private reloadBarBg: Phaser.GameObjects.Rectangle;
@@ -32,6 +32,12 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
   private currentAmmo: number = 0;
   private isReloading: boolean = false;
   private reloadProgress: number = 0;
+  private movementSpeed: number = 0;
+  private weaponTextureKey: string = 'spear';
+  private recoilDistance: number = 0;
+  private recoilTween: Phaser.Tweens.Tween | null = null;
+  private swingOffset: number = 0;
+  private swaySeed: number = 0;
 
   // For client-side prediction
   public isLocalPlayer: boolean = false;
@@ -45,15 +51,20 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
     this.targetY = state.y;
     this.targetRotation = state.rotation;
     this.isLocalPlayer = isLocal;
+    this.swaySeed = state.id.length * 0.27;
 
     // Create player body
     this.playerBody = scene.add.rectangle(0, 0, PLAYER_SIZE, PLAYER_SIZE, isLocal ? 0x00ff00 : 0xff0000);
     this.playerBody.setStrokeStyle(2, 0x000000);
+    this.playerBody.setDepth(10);
     this.add(this.playerBody);
 
-    // Create weapon graphics
-    this.weaponGraphics = scene.add.graphics();
-    this.add(this.weaponGraphics);
+    // Reused weapon sprite attached to the player container.
+    this.weaponSprite = scene.add.sprite(0, 0, this.getWeaponTextureKey(state.currentWeapon));
+    this.weaponSprite.setOrigin(0.5, 0.5);
+    this.weaponSprite.setScale(this.getWeaponScale(state.currentWeapon, this.weaponSprite.width));
+    this.weaponSprite.setDepth(11);
+    this.add(this.weaponSprite);
 
     // Create health bar background
     this.healthBarBg = scene.add.rectangle(0, -PLAYER_SIZE / 2 - 10, PLAYER_SIZE + 4, 8, 0x000000);
@@ -100,6 +111,7 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
     this.add(this.ammoText);
 
     scene.add.existing(this);
+    this.setDepth(10);
 
     this.updateFromState(state);
   }
@@ -123,6 +135,7 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
     this.isReloading = state.weaponState.isReloading;
     this.reloadProgress = state.weaponState.reloadProgress;
     this.currentRotation = state.rotation;
+    this.movementSpeed = Math.sqrt(state.vx * state.vx + state.vy * state.vy);
 
     // Update health bar
     const healthPercent = state.health / Math.max(1, state.maxHealth);
@@ -152,7 +165,8 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
     }
 
     // Update weapon display
-    this.drawWeapon();
+    this.syncWeaponVisual();
+    this.updateWeaponTransform();
     this.setRespawnImmune(state.isRespawnImmune);
   }
 
@@ -168,91 +182,96 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
     }
   }
 
-  private drawWeapon(): void {
-    this.weaponGraphics.clear();
-    this.weaponGraphics.setScale(1, 1);
+  private syncWeaponVisual(): void {
+    const nextTexture = this.getWeaponTextureKey(this.currentWeapon);
+    if (this.weaponTextureKey !== nextTexture) {
+      this.weaponTextureKey = nextTexture;
+      this.weaponSprite.setTexture(nextTexture);
+    }
 
-    const weaponLength = this.currentWeapon === WeaponType.SPEAR ? 40 : 25;
+    this.weaponSprite.setScale(this.getWeaponScale(this.currentWeapon, this.weaponSprite.width));
+    this.weaponSprite.setOrigin(0.5, 0.5);
+  }
 
-    // Weapon position offset from center
-    const offsetDistance = PLAYER_SIZE / 2;
-    const baseX = Math.cos(this.currentRotation) * offsetDistance;
-    const baseY = Math.sin(this.currentRotation) * offsetDistance;
-
-    // Weapon end position
-    const endX = Math.cos(this.currentRotation) * (offsetDistance + weaponLength);
-    const endY = Math.sin(this.currentRotation) * (offsetDistance + weaponLength);
-
-    // Draw weapon based on type
-    switch (this.currentWeapon) {
+  private getWeaponTextureKey(weapon: WeaponType): string {
+    switch (weapon) {
       case WeaponType.SPEAR:
-        this.drawSpear(baseX, baseY, endX, endY);
-        break;
+        return 'spear';
       case WeaponType.PISTOL:
-        this.drawPistol(baseX, baseY, endX, endY);
-        break;
+        return 'pistol';
       case WeaponType.M14:
-        this.drawM14(baseX, baseY, endX, endY);
-        break;
+        return 'm4';
+      default:
+        return 'spear';
     }
   }
 
-  private drawSpear(baseX: number, baseY: number, endX: number, endY: number): void {
-    // Spear shaft
-    this.weaponGraphics.lineStyle(4, 0x8b4513); // Brown
-    this.weaponGraphics.lineBetween(baseX, baseY, endX, endY);
-
-    // Spear tip
-    const tipLength = 10;
-    const tipAngle = this.currentRotation;
-    const tipX = endX + Math.cos(tipAngle) * tipLength;
-    const tipY = endY + Math.sin(tipAngle) * tipLength;
-
-    this.weaponGraphics.fillStyle(0xc0c0c0); // Silver
-    this.weaponGraphics.beginPath();
-    this.weaponGraphics.moveTo(tipX, tipY);
-    this.weaponGraphics.lineTo(
-      endX + Math.cos(tipAngle + Math.PI / 2) * 5,
-      endY + Math.sin(tipAngle + Math.PI / 2) * 5
-    );
-    this.weaponGraphics.lineTo(
-      endX + Math.cos(tipAngle - Math.PI / 2) * 5,
-      endY + Math.sin(tipAngle - Math.PI / 2) * 5
-    );
-    this.weaponGraphics.closePath();
-    this.weaponGraphics.fillPath();
+  private getWeaponScale(weapon: WeaponType, textureWidth: number): number {
+    const targetLength = this.getWeaponTargetLength(weapon);
+    return targetLength / Math.max(1, textureWidth);
   }
 
-  private drawPistol(baseX: number, baseY: number, endX: number, endY: number): void {
-    // Gun body
-    this.weaponGraphics.lineStyle(6, 0x333333);
-    this.weaponGraphics.lineBetween(baseX, baseY, endX, endY);
-
-    // Gun handle
-    const handleAngle = this.currentRotation + Math.PI / 2;
-    const handleX = baseX + Math.cos(handleAngle) * 8;
-    const handleY = baseY + Math.sin(handleAngle) * 8;
-    this.weaponGraphics.lineStyle(4, 0x222222);
-    this.weaponGraphics.lineBetween(baseX, baseY, handleX, handleY);
+  private getWeaponTargetLength(weapon: WeaponType): number {
+    switch (weapon) {
+      case WeaponType.SPEAR:
+        return 96;
+      case WeaponType.PISTOL:
+        return 54;
+      case WeaponType.M14:
+        return 76;
+      default:
+        return 64;
+    }
   }
 
-  private drawM14(baseX: number, baseY: number, endX: number, endY: number): void {
-    // Rifle barrel
-    this.weaponGraphics.lineStyle(5, 0x1a1a1a);
-    this.weaponGraphics.lineBetween(baseX, baseY, endX, endY);
+  private getWeaponAttachment(weapon: WeaponType): { holdDistance: number; lateralOffset: number; recoilKick: number } {
+    switch (weapon) {
+      case WeaponType.SPEAR:
+        return {
+          holdDistance: PLAYER_SIZE * 0.66,
+          lateralOffset: 0,
+          recoilKick: 2,
+        };
+      case WeaponType.PISTOL:
+        return {
+          holdDistance: PLAYER_SIZE * 0.58,
+          lateralOffset: 1.4,
+          recoilKick: 4,
+        };
+      case WeaponType.M14:
+        return {
+          holdDistance: PLAYER_SIZE * 0.62,
+          lateralOffset: 1,
+          recoilKick: 6,
+        };
+      default:
+        return {
+          holdDistance: PLAYER_SIZE * 0.6,
+          lateralOffset: 0,
+          recoilKick: 4,
+        };
+    }
+  }
 
-    // Stock
-    const stockAngle = this.currentRotation + Math.PI;
-    const stockX = baseX + Math.cos(stockAngle) * 15;
-    const stockY = baseY + Math.sin(stockAngle) * 15;
-    this.weaponGraphics.lineStyle(8, 0x8b4513);
-    this.weaponGraphics.lineBetween(baseX, baseY, stockX, stockY);
+  private updateWeaponTransform(): void {
+    const attachment = this.getWeaponAttachment(this.currentWeapon);
+    const sway = this.movementSpeed < 10
+      ? Math.sin(this.scene.time.now * 0.01 + this.swaySeed) * 0.035
+      : 0;
+    const angle = this.currentRotation + this.swingOffset + sway;
 
-    // Scope
-    const scopeX = (baseX + endX) / 2;
-    const scopeY = (baseY + endY) / 2;
-    this.weaponGraphics.fillStyle(0x000000);
-    this.weaponGraphics.fillCircle(scopeX, scopeY, 3);
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    const sideX = -dirY;
+    const sideY = dirX;
+    const radialDistance = Math.max(PLAYER_SIZE * 0.32, attachment.holdDistance - this.recoilDistance);
+
+    this.weaponSprite.setPosition(
+      dirX * radialDistance + sideX * attachment.lateralOffset,
+      dirY * radialDistance + sideY * attachment.lateralOffset
+    );
+    this.weaponSprite.setRotation(angle);
+    this.weaponSprite.setFlipY(dirX < 0);
   }
 
   private reconcile(serverState: PlayerState): void {
@@ -318,13 +337,13 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
       while (normalizedDiff < -Math.PI) normalizedDiff += 2 * Math.PI;
 
       this.currentRotation += normalizedDiff * lerpFactor;
-      this.drawWeapon();
+      this.updateWeaponTransform();
     }
   }
 
   public setAimRotation(angle: number): void {
     this.currentRotation = angle;
-    this.drawWeapon();
+    this.updateWeaponTransform();
   }
 
   public setPlayerLabel(name: string): void {
@@ -376,25 +395,45 @@ export class PlayerSprite extends Phaser.GameObjects.Container {
 
   public playMeleeSwing(): void {
     // Quick weapon wobble for attack feedback
-    const originalRotation = this.currentRotation;
+    const swing = { value: 0 };
     this.scene.tweens.add({
-      targets: { value: 0 },
+      targets: swing,
       value: 1,
       duration: 100,
       yoyo: true,
-      onUpdate: (tween) => {
-        const progress = tween.getValue() ?? 0;
-        const swingOffset = Math.sin(progress * Math.PI) * 0.3;
-        this.currentRotation = originalRotation + swingOffset;
-        this.drawWeapon();
+      onUpdate: () => {
+        this.swingOffset = Math.sin(swing.value * Math.PI) * 0.3;
+        this.updateWeaponTransform();
+      },
+      onComplete: () => {
+        this.swingOffset = 0;
+        this.updateWeaponTransform();
       },
     });
   }
 
   public playShootFlash(): void {
-    this.weaponGraphics.setAlpha(0.35);
+    this.weaponSprite.setAlpha(0.35);
     this.scene.time.delayedCall(60, () => {
-      this.weaponGraphics.setAlpha(1);
+      this.weaponSprite.setAlpha(1);
+    });
+
+    const attachment = this.getWeaponAttachment(this.currentWeapon);
+    if (this.recoilTween) {
+      this.recoilTween.stop();
+      this.recoilTween = null;
+    }
+
+    this.recoilDistance = attachment.recoilKick;
+    this.recoilTween = this.scene.tweens.add({
+      targets: this,
+      recoilDistance: 0,
+      duration: 90,
+      ease: 'Quad.Out',
+      onUpdate: () => this.updateWeaponTransform(),
+      onComplete: () => {
+        this.recoilTween = null;
+      },
     });
   }
 

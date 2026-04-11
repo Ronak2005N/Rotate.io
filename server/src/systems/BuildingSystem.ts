@@ -1,4 +1,5 @@
 import {
+  PLAYER_SIZE,
   WallState,
   WallType,
   TerrainType,
@@ -36,13 +37,35 @@ export class BuildingSystem {
     }
 
     const terrain = this.worldMap.tiles[tileY][tileX];
-    if (terrain !== TerrainType.GRASS) {
+    if (terrain !== TerrainType.GRASS && terrain !== TerrainType.BUSH) {
       return false;
     }
 
     // Check if wall already exists
     const tileKey = this.getTileKey(tileX, tileY);
     if (this.wallGrid.has(tileKey)) {
+      return false;
+    }
+
+    // Prevent placing a wall that intersects the builder's current hitbox.
+    const halfSize = PLAYER_SIZE / 2;
+    const playerMinX = player.x - halfSize;
+    const playerMaxX = player.x + halfSize;
+    const playerMinY = player.y - halfSize;
+    const playerMaxY = player.y + halfSize;
+
+    const wallMinX = tileX * TILE_SIZE;
+    const wallMaxX = wallMinX + TILE_SIZE;
+    const wallMinY = tileY * TILE_SIZE;
+    const wallMaxY = wallMinY + TILE_SIZE;
+
+    const overlapsPlayer =
+      playerMinX < wallMaxX &&
+      playerMaxX > wallMinX &&
+      playerMinY < wallMaxY &&
+      playerMaxY > wallMinY;
+
+    if (overlapsPlayer) {
       return false;
     }
 

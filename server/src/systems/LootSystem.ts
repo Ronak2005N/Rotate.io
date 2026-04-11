@@ -16,6 +16,7 @@ import {
   MIN_ACTIVE_LOOT,
   XP_PER_LOOT_PICKUP,
   XP_PER_RESOURCE_UNIT,
+  PLAYER_SIZE,
 } from '../../../shared';
 import { LootItem } from '../entities/LootItem';
 import { ResourceNode } from '../entities/ResourceNode';
@@ -255,9 +256,25 @@ export class LootSystem {
     this.ensureMinimumLoot();
   }
 
+  private isPlayerColliding(player: Player): boolean {
+    const halfSize = PLAYER_SIZE / 2;
+    const corners = [
+      { x: player.x - halfSize, y: player.y - halfSize },
+      { x: player.x + halfSize, y: player.y - halfSize },
+      { x: player.x - halfSize, y: player.y + halfSize },
+      { x: player.x + halfSize, y: player.y + halfSize },
+    ];
+
+    for (const corner of corners) {
+      if (!this.worldMap.isWalkableAt(corner.x, corner.y)) return true;
+    }
+    return false;
+  }
+
   private checkLootPickups(players: Map<string, Player>): void {
     for (const player of players.values()) {
       if (player.isPlayerDead()) continue;
+      if (this.isPlayerColliding(player)) continue;
 
       for (const [lootId, loot] of this.lootItems) {
         const dx = player.x - loot.x;
@@ -332,6 +349,7 @@ export class LootSystem {
   private checkResourceCollection(players: Map<string, Player>): void {
     for (const player of players.values()) {
       if (player.isPlayerDead()) continue;
+      if (this.isPlayerColliding(player)) continue;
 
       for (const node of this.resourceNodes.values()) {
         if (node.depleted) continue;
@@ -369,6 +387,12 @@ export class LootSystem {
   private updateResourceNodes(deltaTime: number): void {
     for (const node of this.resourceNodes.values()) {
       if (node.update(deltaTime)) {
+        const respawnPos = this.findValidSpawnPosition();
+        if (respawnPos) {
+          node.x = respawnPos.x;
+          node.y = respawnPos.y;
+        }
+
         this.pendingEvents.push({
           type: 'resource_respawned',
           data: node.toState(),

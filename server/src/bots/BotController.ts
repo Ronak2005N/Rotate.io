@@ -1,6 +1,7 @@
 import {
   GameMode,
   MedType,
+  PLAYER_SIZE,
   PlayerInput,
   WeaponType,
   WEAPON_STATS,
@@ -18,6 +19,13 @@ export class BotController {
   private patrolTimer: number = 0;
   private strafeDirection: number = Math.random() < 0.5 ? -1 : 1;
   private strafeSwitchTimer: number = 0;
+  private nextAttackAtMs: number = 0;
+  private focusTargetId: string | null = null;
+  private retargetAtMs: number = 0;
+  private readonly aimSkill: number = 0.72 + Math.random() * 0.16;
+  private readonly aggression: number = 0.78 + Math.random() * 0.22;
+  private readonly reactionJitterMs: number = 35 + Math.random() * 90;
+  private readonly threatWeight: number = 0.38 + Math.random() * 0.2;
 
   public createInput(
     deltaTime: number,
@@ -31,7 +39,7 @@ export class BotController {
       return this.buildInput(now, deltaTime, bot.rotation, 0, 0, false, false, null, null, false);
     }
 
-    const primaryTarget = this.findNearestTarget(bot, members, false) ?? this.findNearestTarget(bot, members, true);
+    const primaryTarget = this.choosePriorityTarget(bot, members, now);
 
     let desiredX = 0;
     let desiredY = 0;
@@ -54,11 +62,14 @@ export class BotController {
       switchWeapon = this.chooseWeapon(bot, distance);
       const activeWeapon = switchWeapon ?? bot.currentWeapon;
       const idealRange = this.getIdealRange(activeWeapon);
+      const maxAttackRange = this.getMaxAttackRange(activeWeapon);
 
       const lowHealth = bot.health <= Math.max(28, bot.maxHealth * 0.35);
-      const enemyTooClose = distance < 130;
+      const enemyTooClose = distance < Math.max(120, idealRange * 0.6);
+      const safeHealDistance = Math.max(220, idealRange * 1.1);
+      const isHealing = bot.healingState.isHealing;
 
-      if (!bot.healingState.isHealing && lowHealth && (hasBigMed || hasSmallMed) && distance > 170) {
+      if (!isHealing && lowHealth && (hasBigMed || hasSmallMed) && distance > safeHealDistance && Math.random() < 0.7) {
         heal = hasBigMed ? MedType.BIG : MedType.SMALL;
       }
 
@@ -71,7 +82,7 @@ export class BotController {
       if (lowHealth && enemyTooClose) {
         desiredX = -dirX;
         desiredY = -dirY;
-      } else if (distance > idealRange * 0.9) {
+      } else if (distance > idealRange * (0.9 + (1 - this.aggression) * 0.25)) {
         desiredX = dirX;
         desiredY = dirY;
       } else if (distance < idealRange * 0.5) {
@@ -83,19 +94,39 @@ export class BotController {
       }
 
       const distanceFactor = Math.max(0, Math.min(1, 1 - distance / (idealRange + 120)));
-      const aimNoise = 0.18 + (1 - distanceFactor) * 0.3;
+      const baseNoise = activeWeapon === WeaponType.SPEAR ? 0.32 : 0.26;
+      const aimNoise = Math.max(0.12, baseNoise + (1 - distanceFactor) * 0.34 - this.aimSkill * 0.12);
       rotation = Math.atan2(dy, dx) + (Math.random() - 0.5) * aimNoise;
 
-      const canShootAtRange = distance <= idealRange;
-      const hitChance = 0.35 + distanceFactor * 0.5;
-      attack = canShootAtRange && Math.random() < hitChance;
+      const weaponReady = now >= this.nextAttackAtMs && !bot.weaponState.isReloading;
+      const hasUsableAmmo = activeWeapon === WeaponType.SPEAR || bot.weaponState.ammo > 0;
+      const canShootAtRange = distance <= maxAttackRange;
+      const distancePenalty = Math.max(0, Math.min(1, distance / Math.max(1, maxAttackRange)));
+      const baseHitChance = activeWeapon === WeaponType.SPEAR ? 0.48 : 0.33;
+      const hitChance = this.clamp(baseHitChance + this.aimSkill * 0.35 - distancePenalty * 0.28, 0.12, 0.74);
+      const angleToTarget = Math.atan2(dy, dx);
+      const facingOk = activeWeapon !== WeaponType.SPEAR || this.absAngleDiff(rotation, angleToTarget) <= Math.PI / 4;
+      attack = !isHealing && weaponReady && hasUsableAmmo && canShootAtRange && facingOk && Math.random() < hitChance;
+
+      if (attack) {
+        this.nextAttackAtMs =
+          now +
+          this.getAttackIntervalMs(activeWeapon) +
+          this.reactionJitterMs * (0.4 + Math.random() * 0.7);
+      }
 
       if (
         activeWeapon !== WeaponType.SPEAR &&
         bot.weaponState.ammo <= 1 &&
-        !bot.weaponState.isReloading
+        !bot.weaponState.isReloading &&
+        !isHealing
       ) {
         reload = true;
+      }
+
+      if (isHealing) {
+        attack = false;
+        reload = false;
       }
     } else {
       // Patrol behavior if no visible target.
@@ -131,20 +162,29 @@ export class BotController {
     );
   }
 
-  private findNearestTarget(
+  private choosePriorityTarget(
     bot: Player,
     members: ReadonlyMap<string, RoomMemberView>,
-    allowBots: boolean
+    nowMs: number
   ): RoomMemberView | null {
-    let best: RoomMemberView | null = null;
-    let bestDistSq = Number.POSITIVE_INFINITY;
+    if (this.focusTargetId && nowMs < this.retargetAtMs) {
+      const focused = members.get(this.focusTargetId);
+      if (
+        focused &&
+        !focused.player.isPlayerDead() &&
+        focused.player.id !== bot.id &&
+        this.distanceSq(bot.x, bot.y, focused.player.x, focused.player.y) <= 900 * 900
+      ) {
+        return focused;
+      }
+    }
+
+    let bestId: string | null = null;
+    let bestTarget: RoomMemberView | null = null;
+    let bestScore = Number.NEGATIVE_INFINITY;
 
     for (const [id, member] of members) {
       if (id === bot.id) {
-        continue;
-      }
-
-      if (!allowBots && member.isBot) {
         continue;
       }
 
@@ -152,25 +192,78 @@ export class BotController {
         continue;
       }
 
-      const dx = member.player.x - bot.x;
-      const dy = member.player.y - bot.y;
-      const distSq = dx * dx + dy * dy;
+      const distSq = this.distanceSq(bot.x, bot.y, member.player.x, member.player.y);
+      const distance = Math.sqrt(distSq);
+      const distanceScore = 1 - this.clamp(distance / 900, 0, 1);
+      const threatScore = this.getThreatScore(member.player);
+      const stickyBonus = id === this.focusTargetId ? 0.08 : 0;
+      const score = distanceScore * (1 - this.threatWeight) + threatScore * this.threatWeight + stickyBonus;
 
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
-        best = member;
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
+        bestTarget = member;
       }
     }
 
-    return best;
+    if (bestId) {
+      this.focusTargetId = bestId;
+      this.retargetAtMs = nowMs + 420 + Math.random() * 460;
+    } else {
+      this.focusTargetId = null;
+      this.retargetAtMs = 0;
+    }
+
+    return bestTarget;
+  }
+
+  private getThreatScore(target: Player): number {
+    const streakScore = this.clamp(target.killStreak / 6, 0, 1);
+    const killsScore = this.clamp(target.kills / 12, 0, 1);
+    const levelScore = this.clamp((target.level - 1) / 8, 0, 1);
+    const weaponScore = this.getWeaponThreat(target.currentWeapon);
+    const healthScore = this.clamp(target.health / Math.max(1, target.maxHealth), 0, 1);
+    const invinciblePenalty = target.isInvincible() ? 0.35 : 0;
+
+    return this.clamp(
+      streakScore * 0.4 +
+      killsScore * 0.25 +
+      levelScore * 0.12 +
+      weaponScore * 0.15 +
+      healthScore * 0.08 -
+      invinciblePenalty,
+      0,
+      1
+    );
+  }
+
+  private getWeaponThreat(weapon: WeaponType): number {
+    if (weapon === WeaponType.M14) {
+      return 0.9;
+    }
+
+    if (weapon === WeaponType.PISTOL) {
+      return 0.6;
+    }
+
+    return 0.35;
+  }
+
+  private distanceSq(ax: number, ay: number, bx: number, by: number): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    return dx * dx + dy * dy;
   }
 
   private chooseWeapon(bot: Player, distance: number): WeaponType | null {
-    if (distance > 420 && bot.ownedWeapons.includes(WeaponType.M14)) {
+    const spearRange = this.getMaxAttackRange(WeaponType.SPEAR);
+    const pistolRange = this.getMaxAttackRange(WeaponType.PISTOL);
+
+    if (distance > pistolRange * 0.9 && bot.ownedWeapons.includes(WeaponType.M14)) {
       return bot.currentWeapon === WeaponType.M14 ? null : WeaponType.M14;
     }
 
-    if (distance > 170 && bot.ownedWeapons.includes(WeaponType.PISTOL)) {
+    if (distance > spearRange * 1.2 && bot.ownedWeapons.includes(WeaponType.PISTOL)) {
       return bot.currentWeapon === WeaponType.PISTOL ? null : WeaponType.PISTOL;
     }
 
@@ -178,15 +271,37 @@ export class BotController {
   }
 
   private getIdealRange(weapon: WeaponType): number {
+    const maxRange = this.getMaxAttackRange(weapon);
+    return weapon === WeaponType.SPEAR ? maxRange * 0.75 : maxRange * 0.85;
+  }
+
+  private getMaxAttackRange(weapon: WeaponType): number {
     if (weapon === WeaponType.SPEAR) {
-      return WEAPON_STATS[WeaponType.SPEAR].range + 20;
+      return WEAPON_STATS[WeaponType.SPEAR].range + PLAYER_SIZE;
     }
 
-    if (weapon === WeaponType.PISTOL) {
-      return 420;
+    const stats = WEAPON_STATS[weapon];
+    return 'bulletRange' in stats ? stats.bulletRange : 0;
+  }
+
+  private getAttackIntervalMs(weapon: WeaponType): number {
+    if (weapon === WeaponType.SPEAR) {
+      return WEAPON_STATS[WeaponType.SPEAR].attackSpeed * 1000;
     }
 
-    return 620;
+    const stats = WEAPON_STATS[weapon];
+    return 'fireRate' in stats ? stats.fireRate * 1000 : 0;
+  }
+
+  private absAngleDiff(a: number, b: number): number {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return Math.abs(d);
+  }
+
+  private clamp(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
   }
 
   private toDirectionKeys(dx: number, dy: number): { dx: number; dy: number } {

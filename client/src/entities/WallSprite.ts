@@ -7,8 +7,11 @@ import {
 } from '../../../shared';
 
 export class WallSprite extends Phaser.GameObjects.Container {
+  private static readonly WOOD_WALL_TEXTURE_KEY = 'woodWallCell';
+  private static readonly STONE_WALL_TEXTURE_KEY = 'stoneWallCell';
   public wallId: string;
   private wallBody: Phaser.GameObjects.Rectangle;
+  private wallTexture: Phaser.GameObjects.Image | null = null;
   private healthBar: Phaser.GameObjects.Rectangle;
   private healthBarBg: Phaser.GameObjects.Rectangle;
   private wallType: WallType;
@@ -34,24 +37,29 @@ export class WallSprite extends Phaser.GameObjects.Container {
     this.wallBody.setStrokeStyle(2, 0x000000);
     this.add(this.wallBody);
 
-    // Add texture pattern
-    const pattern = scene.add.graphics();
     if (state.wallType === WallType.WEAK) {
-      // Wood grain pattern
-      pattern.lineStyle(1, 0x5c3317, 0.3);
-      for (let i = -15; i < 15; i += 5) {
-        pattern.lineBetween(i, -18, i, 18);
-      }
-    } else {
-      // Stone brick pattern
-      pattern.lineStyle(1, 0x404040, 0.5);
-      pattern.strokeRect(-15, -15, 15, 10);
-      pattern.strokeRect(0, -15, 15, 10);
-      pattern.strokeRect(-8, -5, 15, 10);
-      pattern.strokeRect(-15, 5, 15, 10);
-      pattern.strokeRect(0, 5, 15, 10);
+      this.wallTexture = scene.add.image(0, 0, this.ensureWoodWallTexture(scene));
+      this.wallTexture.setDisplaySize(TILE_SIZE, TILE_SIZE);
+      this.wallTexture.setTint(0xffffff);
+      this.add(this.wallTexture);
+      this.wallBody.setAlpha(0.12);
+    } else if (state.wallType === WallType.STRONG) {
+      this.wallTexture = scene.add.image(0, 0, this.ensureStoneWallTexture(scene));
+      this.wallTexture.setDisplaySize(TILE_SIZE, TILE_SIZE);
+      this.wallTexture.setTint(0xffffff);
+      this.add(this.wallTexture);
+      this.wallBody.setAlpha(0.14);
     }
-    this.add(pattern);
+
+    if (state.wallType === WallType.WEAK) {
+      // Add subtle board separators over wood texture.
+      const pattern = scene.add.graphics();
+      pattern.lineStyle(1, 0x3b2411, 0.25);
+      for (let i = -14; i <= 14; i += 7) {
+        pattern.lineBetween(-18, i, 18, i);
+      }
+      this.add(pattern);
+    }
 
     // Health bar background
     this.healthBarBg = scene.add.rectangle(0, -TILE_SIZE / 2 - 5, TILE_SIZE - 4, 4, 0x000000);
@@ -86,6 +94,60 @@ export class WallSprite extends Phaser.GameObjects.Container {
     this.healthBarBg.setVisible(!isFull);
   }
 
+  private ensureWoodWallTexture(scene: Phaser.Scene): string {
+    if (scene.textures.exists(WallSprite.WOOD_WALL_TEXTURE_KEY)) {
+      return WallSprite.WOOD_WALL_TEXTURE_KEY;
+    }
+
+    const sourceTexture = scene.textures.get('woodTexture');
+    const sourceImage = sourceTexture?.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
+    const canvasTexture = scene.textures.createCanvas(WallSprite.WOOD_WALL_TEXTURE_KEY, TILE_SIZE, TILE_SIZE);
+    if (!canvasTexture || !sourceImage) {
+      return 'woodTexture';
+    }
+
+    const context = canvasTexture.getContext();
+    const srcWidth = (sourceImage as any).width as number;
+    const srcHeight = (sourceImage as any).height as number;
+
+    // The source image has a soft glow around the panel; crop tighter so a full tile is wood grain.
+    const cropSize = Math.max(1, Math.floor(Math.min(srcWidth, srcHeight) * 0.58));
+    const cropX = Math.floor((srcWidth - cropSize) / 2);
+    const cropY = Math.floor((srcHeight - cropSize) / 2);
+
+    context.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+    context.drawImage(sourceImage, cropX, cropY, cropSize, cropSize, 0, 0, TILE_SIZE, TILE_SIZE);
+    canvasTexture.refresh();
+
+    return WallSprite.WOOD_WALL_TEXTURE_KEY;
+  }
+
+  private ensureStoneWallTexture(scene: Phaser.Scene): string {
+    if (scene.textures.exists(WallSprite.STONE_WALL_TEXTURE_KEY)) {
+      return WallSprite.STONE_WALL_TEXTURE_KEY;
+    }
+
+    const sourceTexture = scene.textures.get('stoneTexture');
+    const sourceImage = sourceTexture?.getSourceImage() as HTMLImageElement | HTMLCanvasElement | null;
+    const canvasTexture = scene.textures.createCanvas(WallSprite.STONE_WALL_TEXTURE_KEY, TILE_SIZE, TILE_SIZE);
+    if (!canvasTexture || !sourceImage) {
+      return 'stoneTexture';
+    }
+
+    const context = canvasTexture.getContext();
+    const srcWidth = (sourceImage as any).width as number;
+    const srcHeight = (sourceImage as any).height as number;
+    const sampleSize = Math.max(1, Math.floor(Math.min(srcWidth, srcHeight) * 0.7));
+    const sampleX = Math.floor((srcWidth - sampleSize) / 2);
+    const sampleY = Math.floor((srcHeight - sampleSize) / 2);
+
+    context.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+    context.drawImage(sourceImage, sampleX, sampleY, sampleSize, sampleSize, 0, 0, TILE_SIZE, TILE_SIZE);
+    canvasTexture.refresh();
+
+    return WallSprite.STONE_WALL_TEXTURE_KEY;
+  }
+
   public updateFromState(state: WallState): void {
     if (this.health !== state.health) {
       this.health = state.health;
@@ -95,10 +157,19 @@ export class WallSprite extends Phaser.GameObjects.Container {
 
   public playDamageEffect(damage: number): void {
     // Flash red
-    this.wallBody.setFillStyle(0xff0000);
+    if (this.wallTexture) {
+      this.wallTexture.setTint(0xff6666);
+    } else {
+      this.wallBody.setFillStyle(0xff0000);
+    }
+
     this.scene.time.delayedCall(100, () => {
-      const stats = WALL_STATS[this.wallType];
-      this.wallBody.setFillStyle(stats.color);
+      if (this.wallTexture) {
+        this.wallTexture.setTint(0xffffff);
+      } else {
+        const stats = WALL_STATS[this.wallType];
+        this.wallBody.setFillStyle(stats.color);
+      }
     });
 
     // Shake

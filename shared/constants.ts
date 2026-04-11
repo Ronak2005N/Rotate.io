@@ -19,6 +19,7 @@ export const PLAYER_MAX_HEALTH = 100;
 export const TERRAIN_SPEED_MULTIPLIER = {
   GRASS: 1.0,
   WATER: 0.5,
+  BUSH: 0.9,
   ROCK: 0.0, // blocks movement
 };
 
@@ -27,6 +28,7 @@ export enum TerrainType {
   GRASS = 0,
   WATER = 1,
   ROCK = 2,
+  BUSH = 3,
 }
 
 // Network
@@ -204,13 +206,13 @@ export enum ResourceType {
 
 export const RESOURCE_NODE_STATS = {
   [ResourceType.WOOD]: {
-    amount: 30,
+    amount: 50,
     respawnTime: 60, // seconds
     color: 0x8b4513,
     name: 'Tree',
   },
   [ResourceType.STONE]: {
-    amount: 20,
+    amount: 50,
     respawnTime: 90,
     color: 0x808080,
     name: 'Rock',
@@ -234,13 +236,13 @@ export enum WallType {
 export const WALL_STATS = {
   [WallType.WEAK]: {
     maxHealth: 100,
-    cost: { [ResourceType.WOOD]: 10 },
+    cost: { [ResourceType.WOOD]: 5 },
     name: 'Wooden Wall',
     color: 0x8b4513,
   },
   [WallType.STRONG]: {
     maxHealth: 300,
-    cost: { [ResourceType.STONE]: 15, [ResourceType.METAL]: 5 },
+    cost: { [ResourceType.STONE]: 5 },
     name: 'Stone Wall',
     color: 0x696969,
   },

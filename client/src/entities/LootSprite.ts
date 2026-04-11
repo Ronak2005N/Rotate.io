@@ -12,6 +12,8 @@ export class LootSprite extends Phaser.GameObjects.Container {
   public lootId: string;
   private lootGraphics: Phaser.GameObjects.Graphics;
   private glowEffect: Phaser.GameObjects.Graphics;
+  private weaponSprite: Phaser.GameObjects.Sprite;
+  private medSprite: Phaser.GameObjects.Sprite;
 
   constructor(scene: Phaser.Scene, state: LootItemState) {
     super(scene, state.x, state.y);
@@ -25,6 +27,16 @@ export class LootSprite extends Phaser.GameObjects.Container {
     // Create body
     this.lootGraphics = scene.add.graphics();
     this.add(this.lootGraphics);
+
+    this.weaponSprite = scene.add.sprite(0, 0, 'spear');
+    this.weaponSprite.setOrigin(0.5, 0.5);
+    this.weaponSprite.setVisible(false);
+    this.add(this.weaponSprite);
+
+    this.medSprite = scene.add.sprite(0, 0, 'bandage');
+    this.medSprite.setOrigin(0.5, 0.5);
+    this.medSprite.setVisible(false);
+    this.add(this.medSprite);
 
     this.drawLoot(state);
 
@@ -44,6 +56,8 @@ export class LootSprite extends Phaser.GameObjects.Container {
   private drawLoot(state: LootItemState): void {
     this.lootGraphics.clear();
     this.glowEffect.clear();
+    this.weaponSprite.setVisible(false);
+    this.medSprite.setVisible(false);
 
     if (state.lootType === LootType.WEAPON && state.weaponType && state.rarity) {
       this.drawWeapon(state.weaponType, state.rarity);
@@ -59,43 +73,57 @@ export class LootSprite extends Phaser.GameObjects.Container {
     this.glowEffect.fillStyle(color, 0.3);
     this.glowEffect.fillCircle(0, 0, 20);
 
-    // Draw weapon icon
-    this.lootGraphics.fillStyle(color);
-    this.lootGraphics.lineStyle(2, 0x000000);
+    this.weaponSprite.setTexture(this.getWeaponTextureKey(weaponType));
+    this.weaponSprite.setScale(this.getWeaponScale(weaponType, this.weaponSprite.width));
+    this.weaponSprite.setVisible(true);
+    this.weaponSprite.setRotation(weaponType === WeaponType.SPEAR ? 0.35 : 0);
+  }
 
-    if (weaponType === WeaponType.PISTOL) {
-      // Simple pistol shape
-      this.lootGraphics.fillRect(-8, -4, 16, 8);
-      this.lootGraphics.fillRect(-4, 4, 8, 6);
-    } else if (weaponType === WeaponType.M14) {
-      // Simple rifle shape
-      this.lootGraphics.fillRect(-12, -3, 24, 6);
-      this.lootGraphics.fillRect(-8, 3, 8, 6);
+  private getWeaponTextureKey(weaponType: WeaponType): string {
+    switch (weaponType) {
+      case WeaponType.SPEAR:
+        return 'spear';
+      case WeaponType.PISTOL:
+        return 'pistol';
+      case WeaponType.M14:
+        return 'm4';
+      default:
+        return 'spear';
     }
+  }
 
-    this.lootGraphics.strokeRect(-12, -6, 24, 12);
+  private getWeaponScale(weaponType: WeaponType, textureWidth: number): number {
+    const targetWidth = this.getWeaponTargetWidth(weaponType);
+    return targetWidth / Math.max(1, textureWidth);
+  }
+
+  private getWeaponTargetWidth(weaponType: WeaponType): number {
+    switch (weaponType) {
+      case WeaponType.SPEAR:
+        return 28;
+      case WeaponType.PISTOL:
+        return 20;
+      case WeaponType.M14:
+        return 26;
+      default:
+        return 24;
+    }
   }
 
   private drawMed(medType: MedType): void {
-    if (medType === MedType.SMALL) {
-      // Bandage - small red cross
-      this.lootGraphics.fillStyle(0xffffff);
-      this.lootGraphics.fillRect(-8, -8, 16, 16);
-      this.lootGraphics.fillStyle(0xff0000);
-      this.lootGraphics.fillRect(-2, -6, 4, 12);
-      this.lootGraphics.fillRect(-6, -2, 12, 4);
-      this.lootGraphics.lineStyle(1, 0x000000);
-      this.lootGraphics.strokeRect(-8, -8, 16, 16);
-    } else {
-      // Med kit - larger green cross
-      this.lootGraphics.fillStyle(0x22aa22);
-      this.lootGraphics.fillRect(-10, -10, 20, 20);
-      this.lootGraphics.fillStyle(0xffffff);
-      this.lootGraphics.fillRect(-2, -7, 4, 14);
-      this.lootGraphics.fillRect(-7, -2, 14, 4);
-      this.lootGraphics.lineStyle(1, 0x000000);
-      this.lootGraphics.strokeRect(-10, -10, 20, 20);
-    }
+    const isBandage = medType === MedType.SMALL;
+    this.glowEffect.fillStyle(isBandage ? 0xfff0d5 : 0xd9fff0, 0.25);
+    this.glowEffect.fillCircle(0, 0, isBandage ? 15 : 17);
+
+    this.medSprite.setTexture(isBandage ? 'bandage' : 'medkit');
+    this.medSprite.setScale(this.getMedScale(medType, this.medSprite.width));
+    this.medSprite.setRotation(0);
+    this.medSprite.setVisible(true);
+  }
+
+  private getMedScale(medType: MedType, textureWidth: number): number {
+    const targetWidth = medType === MedType.SMALL ? 21 : 25;
+    return targetWidth / Math.max(1, textureWidth);
   }
 
   public playPickupEffect(): void {

@@ -636,7 +636,7 @@ export class GameRoom {
         this.combatSystem.addHealingEvent(member.player.id, action);
       }
 
-      const healingAction = member.player.update(deltaTime);
+      const healingAction = member.player.update(deltaTime, this.worldMap, canMoveChecker);
       if (healingAction) {
         this.combatSystem.addHealingEvent(member.player.id, healingAction);
       }

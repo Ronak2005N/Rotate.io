@@ -8,6 +8,11 @@ import {
 export class ResourceNodeSprite extends Phaser.GameObjects.Container {
   public nodeId: string;
   private nodeGraphics: Phaser.GameObjects.Graphics;
+  private treeSprite: Phaser.GameObjects.Sprite;
+  private treeShadow: Phaser.GameObjects.Ellipse;
+  private stoneSprite: Phaser.GameObjects.Sprite;
+  private treeScale: number;
+  private stoneScale: number;
   private resourceType: ResourceType;
   private depleted: boolean = false;
 
@@ -18,12 +23,46 @@ export class ResourceNodeSprite extends Phaser.GameObjects.Container {
     this.resourceType = state.resourceType;
     this.depleted = state.depleted;
 
+    this.treeShadow = scene.add.ellipse(0, 15, 30, 12, 0x000000, 0.22);
+    this.treeShadow.setVisible(false);
+    this.add(this.treeShadow);
+
     this.nodeGraphics = scene.add.graphics();
     this.add(this.nodeGraphics);
+
+    this.treeSprite = scene.add.sprite(0, 0, 'tree');
+    this.treeSprite.setOrigin(0.5, 0.72);
+    this.treeScale = this.computeTreeScale(state.id, this.treeSprite.height);
+    this.treeSprite.setScale(this.treeScale);
+    this.treeSprite.setVisible(false);
+    this.add(this.treeSprite);
+
+    this.stoneSprite = scene.add.sprite(0, 0, 'stoneNode');
+    this.stoneSprite.setOrigin(0.5, 0.62);
+    this.stoneScale = this.computeStoneScale(this.stoneSprite.height);
+    this.stoneSprite.setScale(this.stoneScale);
+    this.stoneSprite.setVisible(false);
+    this.add(this.stoneSprite);
 
     this.drawNode();
 
     scene.add.existing(this);
+    this.setDepth(5);
+  }
+
+  private computeTreeScale(seed: string, textureHeight: number): number {
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+    }
+    const normalized = Math.abs(hash % 1000) / 1000;
+    const targetHeight = 88 + normalized * 28;
+    return targetHeight / Math.max(1, textureHeight);
+  }
+
+  private computeStoneScale(textureHeight: number): number {
+    const targetHeight = 38;
+    return targetHeight / Math.max(1, textureHeight);
   }
 
   private drawNode(): void {
@@ -37,13 +76,16 @@ export class ResourceNodeSprite extends Phaser.GameObjects.Container {
     this.alpha = 1;
     const stats = RESOURCE_NODE_STATS[this.resourceType];
     const color = stats.color;
+    this.treeSprite.setVisible(false);
+    this.treeShadow.setVisible(false);
+    this.stoneSprite.setVisible(false);
 
     switch (this.resourceType) {
       case ResourceType.WOOD:
-        this.drawTree(color);
+        this.drawTree();
         break;
       case ResourceType.STONE:
-        this.drawRock(color);
+        this.drawStone();
         break;
       case ResourceType.METAL:
         this.drawMetal(color);
@@ -51,47 +93,17 @@ export class ResourceNodeSprite extends Phaser.GameObjects.Container {
     }
   }
 
-  private drawTree(color: number): void {
-    // Trunk
-    this.nodeGraphics.fillStyle(color);
-    this.nodeGraphics.fillRect(-5, 0, 10, 15);
-
-    // Foliage
-    this.nodeGraphics.fillStyle(0x228b22);
-    this.nodeGraphics.fillCircle(0, -10, 15);
-    this.nodeGraphics.fillCircle(-8, -5, 10);
-    this.nodeGraphics.fillCircle(8, -5, 10);
-
-    // Outline
-    this.nodeGraphics.lineStyle(1, 0x000000, 0.5);
-    this.nodeGraphics.strokeCircle(0, -10, 15);
+  private drawTree(): void {
+    this.nodeGraphics.clear();
+    this.treeSprite.setVisible(true);
+    this.treeShadow.setVisible(true);
+    this.treeSprite.setScale(this.treeScale);
   }
 
-  private drawRock(color: number): void {
-    // Main rock
-    this.nodeGraphics.fillStyle(color);
-    this.nodeGraphics.beginPath();
-    this.nodeGraphics.moveTo(-15, 5);
-    this.nodeGraphics.lineTo(-10, -10);
-    this.nodeGraphics.lineTo(5, -12);
-    this.nodeGraphics.lineTo(15, -5);
-    this.nodeGraphics.lineTo(12, 8);
-    this.nodeGraphics.lineTo(-5, 10);
-    this.nodeGraphics.closePath();
-    this.nodeGraphics.fillPath();
-
-    // Darker accent
-    this.nodeGraphics.fillStyle(0x606060);
-    this.nodeGraphics.beginPath();
-    this.nodeGraphics.moveTo(-5, -8);
-    this.nodeGraphics.lineTo(8, -6);
-    this.nodeGraphics.lineTo(5, 2);
-    this.nodeGraphics.lineTo(-3, 0);
-    this.nodeGraphics.closePath();
-    this.nodeGraphics.fillPath();
-
-    this.nodeGraphics.lineStyle(1, 0x000000, 0.5);
-    this.nodeGraphics.strokePath();
+  private drawStone(): void {
+    this.nodeGraphics.clear();
+    this.stoneSprite.setVisible(true);
+    this.stoneSprite.setScale(this.stoneScale);
   }
 
   private drawMetal(color: number): void {
@@ -114,8 +126,13 @@ export class ResourceNodeSprite extends Phaser.GameObjects.Container {
   }
 
   public updateFromState(state: ResourceNodeState): void {
+    this.setPosition(state.x, state.y);
+
+    const typeChanged = this.resourceType !== state.resourceType;
+    const depletedChanged = this.depleted !== state.depleted;
+
     this.resourceType = state.resourceType;
-    if (this.depleted !== state.depleted) {
+    if (typeChanged || depletedChanged) {
       this.depleted = state.depleted;
       this.drawNode();
     }

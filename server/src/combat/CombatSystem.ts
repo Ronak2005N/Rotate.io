@@ -1,8 +1,10 @@
 import {
   HitEvent,
+  TerrainType,
   WeaponType,
   WEAPON_STATS,
   PLAYER_SIZE,
+  TILE_SIZE,
   KILL_DROP_CHANCES,
   RARITY_MULTIPLIERS,
   LAG_COMPENSATION_MAX_MS,
@@ -31,6 +33,21 @@ interface PositionSnapshot {
   y: number;
 }
 
+interface PlayerSegmentHit {
+  player: Player;
+  t: number;
+  hitX: number;
+  hitY: number;
+}
+
+interface SegmentBlocker {
+  t: number;
+  hitX: number;
+  hitY: number;
+  type: 'terrain' | 'wall';
+  wallId?: string;
+}
+
 export class CombatSystem {
   private bullets: Map<string, Bullet> = new Map();
   private positionHistory: Map<string, PositionSnapshot[]> = new Map();
@@ -38,7 +55,7 @@ export class CombatSystem {
   private buildingSystem: BuildingSystem | null = null;
   private pendingEvents: CombatEvent[] = [];
   private pendingDrops: KillDrop[] = [];
-  private processedMeleeHits: Set<string> = new Set(); // Track "attacker-target" pairs per frame
+  private processedMeleeHits: Map<string, number> = new Map(); // Track last spear attack id that hit attacker-target pair
 
   constructor(worldMap: WorldMap) {
     this.worldMap = worldMap;
@@ -46,6 +63,19 @@ export class CombatSystem {
 
   public setBuildingSystem(buildingSystem: BuildingSystem): void {
     this.buildingSystem = buildingSystem;
+  }
+
+  private isBushAt(x: number, y: number): boolean {
+    return this.worldMap.getTileAt(x, y) === TerrainType.BUSH;
+  }
+
+  private isProtectedByBush(targetX: number, targetY: number, attacker: Player | null): boolean {
+    if (!this.isBushAt(targetX, targetY)) {
+      return false;
+    }
+
+    // Players hidden in a bush are only vulnerable to enemies inside bushes too.
+    return !attacker || !this.isBushAt(attacker.x, attacker.y);
   }
 
   private queueHealingEvent(playerId: string, action: HealingAction): void {
@@ -82,9 +112,6 @@ export class CombatSystem {
   }
 
   public update(deltaTime: number, players: Map<string, Player>): void {
-    // Clear melee hit tracking for this frame
-    this.processedMeleeHits.clear();
-
     this.recordPositionHistory(players);
 
     // Update all bullets
@@ -124,6 +151,34 @@ export class CombatSystem {
 
     // Check range
     if (bullet.distanceTraveled >= bullet.maxRange) {
+      this.destroyBullet(bullet);
+      return;
+    }
+
+    const attacker = players.get(bullet.ownerId) ?? null;
+    const firstPlayerHit = this.findFirstPlayerHitOnSegment(
+      prevX,
+      prevY,
+      bullet.x,
+      bullet.y,
+      bullet,
+      players,
+      attacker
+    );
+    const firstBlocker = this.findFirstSegmentBlocker(prevX, prevY, bullet.x, bullet.y);
+
+    if (firstPlayerHit && (!firstBlocker || firstPlayerHit.t < firstBlocker.t)) {
+      bullet.x = firstPlayerHit.hitX;
+      bullet.y = firstPlayerHit.hitY;
+      this.applyBulletHit(bullet, firstPlayerHit.player, players);
+      this.destroyBullet(bullet);
+      return;
+    }
+
+    if (firstBlocker) {
+      bullet.x = firstBlocker.hitX;
+      bullet.y = firstBlocker.hitY;
+      this.applySegmentBlockerDamage(firstBlocker, bullet.damage);
       this.destroyBullet(bullet);
       return;
     }
@@ -190,22 +245,79 @@ export class CombatSystem {
     const startY = bullet.y;
     const endX = startX + bullet.vx * compensatedSeconds;
     const endY = startY + bullet.vy * compensatedSeconds;
+    const attacker = players.get(bullet.ownerId) ?? null;
 
-    let bestTarget: { player: Player; t: number; hitX: number; hitY: number } | null = null;
+    const bestTarget = this.findFirstPlayerHitOnSegment(
+      startX,
+      startY,
+      endX,
+      endY,
+      bullet,
+      players,
+      attacker,
+      rewindTimestamp
+    );
+    const firstBlocker = this.findFirstSegmentBlocker(startX, startY, endX, endY);
+
+    const segmentDx = endX - startX;
+    const segmentDy = endY - startY;
+    const segmentDistance = Math.sqrt(segmentDx * segmentDx + segmentDy * segmentDy);
+
+    if (bestTarget && (!firstBlocker || bestTarget.t < firstBlocker.t)) {
+      bullet.x = bestTarget.hitX;
+      bullet.y = bestTarget.hitY;
+      bullet.distanceTraveled += segmentDistance * bestTarget.t;
+      this.applyBulletHit(bullet, bestTarget.player, players);
+      this.destroyBullet(bullet);
+      return;
+    }
+
+    if (firstBlocker) {
+      bullet.x = firstBlocker.hitX;
+      bullet.y = firstBlocker.hitY;
+      bullet.distanceTraveled += segmentDistance * firstBlocker.t;
+      this.applySegmentBlockerDamage(firstBlocker, bullet.damage);
+      this.destroyBullet(bullet);
+      return;
+    }
+
+    bullet.x = endX;
+    bullet.y = endY;
+    bullet.distanceTraveled += segmentDistance;
+  }
+
+  private findFirstPlayerHitOnSegment(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    bullet: Bullet,
+    players: Map<string, Player>,
+    attacker: Player | null,
+    rewindTimestamp?: number
+  ): PlayerSegmentHit | null {
+    let bestTarget: PlayerSegmentHit | null = null;
 
     for (const player of players.values()) {
       if (player.id === bullet.ownerId || player.isPlayerDead() || player.isInvincible()) {
         continue;
       }
 
-      const rewoundPos = this.getRewoundPosition(player.id, rewindTimestamp) ?? { x: player.x, y: player.y };
+      const targetPos = rewindTimestamp !== undefined
+        ? (this.getRewoundPosition(player.id, rewindTimestamp) ?? { x: player.x, y: player.y })
+        : { x: player.x, y: player.y };
+
+      if (this.isProtectedByBush(targetPos.x, targetPos.y, attacker)) {
+        continue;
+      }
+
       const hitResult = this.segmentCircleIntersection(
         startX,
         startY,
         endX,
         endY,
-        rewoundPos.x,
-        rewoundPos.y,
+        targetPos.x,
+        targetPos.y,
         bullet.getHitbox().radius + PLAYER_SIZE / 2
       );
 
@@ -223,22 +335,58 @@ export class CombatSystem {
       }
     }
 
-    const segmentDx = endX - startX;
-    const segmentDy = endY - startY;
-    const segmentDistance = Math.sqrt(segmentDx * segmentDx + segmentDy * segmentDy);
+    return bestTarget;
+  }
 
-    if (bestTarget) {
-      bullet.x = bestTarget.hitX;
-      bullet.y = bestTarget.hitY;
-      bullet.distanceTraveled += segmentDistance * bestTarget.t;
-      this.applyBulletHit(bullet, bestTarget.player, players);
-      this.destroyBullet(bullet);
+  private findFirstSegmentBlocker(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number
+  ): SegmentBlocker | null {
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const sampleStep = Math.max(4, TILE_SIZE / 4);
+    const steps = Math.max(1, Math.ceil(distance / sampleStep));
+
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const sampleX = startX + dx * t;
+      const sampleY = startY + dy * t;
+
+      if (!this.worldMap.isWalkableAt(sampleX, sampleY)) {
+        return {
+          t,
+          hitX: sampleX,
+          hitY: sampleY,
+          type: 'terrain',
+        };
+      }
+
+      if (this.buildingSystem) {
+        const wall = this.buildingSystem.getWallAtPixel(sampleX, sampleY);
+        if (wall) {
+          return {
+            t,
+            hitX: sampleX,
+            hitY: sampleY,
+            type: 'wall',
+            wallId: wall.id,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private applySegmentBlockerDamage(blocker: SegmentBlocker, damage: number): void {
+    if (blocker.type !== 'wall' || !this.buildingSystem || !blocker.wallId) {
       return;
     }
 
-    bullet.x = endX;
-    bullet.y = endY;
-    bullet.distanceTraveled += segmentDistance;
+    this.buildingSystem.damageWall(blocker.wallId, damage);
   }
 
   private getRewoundPosition(playerId: string, timestamp: number): { x: number; y: number } | null {
@@ -317,9 +465,14 @@ export class CombatSystem {
     if (bullet.isDestroyed) return;
 
     const bulletHitbox = bullet.getHitbox();
+    const attacker = players.get(bullet.ownerId) ?? null;
 
     for (const player of players.values()) {
       if (player.id === bullet.ownerId || player.isPlayerDead() || player.isInvincible()) {
+        continue;
+      }
+
+      if (this.isProtectedByBush(player.x, player.y, attacker)) {
         continue;
       }
 
@@ -337,6 +490,11 @@ export class CombatSystem {
   }
 
   private applyBulletHit(bullet: Bullet, target: Player, players: Map<string, Player>): void {
+    const attacker = players.get(bullet.ownerId) ?? null;
+    if (this.isProtectedByBush(target.x, target.y, attacker)) {
+      return;
+    }
+
     const dx = target.x - bullet.x;
     const dy = target.y - bullet.y;
     const distance = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -365,7 +523,7 @@ export class CombatSystem {
     this.pendingEvents.push({ type: 'player_hit', data: hitEvent });
 
     if (wasAlive && target.isPlayerDead()) {
-      this.handlePlayerDeath(target, players.get(bullet.ownerId) ?? null);
+      this.handlePlayerDeath(target, attacker);
     }
   }
 
@@ -381,12 +539,16 @@ export class CombatSystem {
           continue;
         }
 
-        // Prevent multiple hits per frame
+        if (this.isProtectedByBush(target.x, target.y, attacker)) {
+          continue;
+        }
+
+        // Prevent repeated hits from the same spear swing.
         const hitKey = `${attacker.id}-${target.id}`;
-        if (this.processedMeleeHits.has(hitKey)) continue;
+        if (this.processedMeleeHits.get(hitKey) === meleeHitbox.attackId) continue;
 
         if (this.checkMeleeHit(meleeHitbox, target)) {
-          this.processedMeleeHits.add(hitKey);
+          this.processedMeleeHits.set(hitKey, meleeHitbox.attackId);
           this.applyMeleeHit(attacker, target);
         }
       }
@@ -394,7 +556,7 @@ export class CombatSystem {
   }
 
   private checkMeleeHit(
-    hitbox: { x: number; y: number; width: number; height: number; angle: number },
+    hitbox: { x: number; y: number; width: number; height: number; angle: number; attackId: number },
     target: Player
   ): boolean {
     const dx = target.x - hitbox.x;
@@ -414,6 +576,10 @@ export class CombatSystem {
   }
 
   private applyMeleeHit(attacker: Player, target: Player): void {
+    if (this.isProtectedByBush(target.x, target.y, attacker)) {
+      return;
+    }
+
     const stats = WEAPON_STATS[WeaponType.SPEAR];
     const rarityMultiplier = RARITY_MULTIPLIERS[attacker.weaponState.rarity];
     const damage = Math.floor(stats.damage * rarityMultiplier * attacker.getDamageMultiplier());

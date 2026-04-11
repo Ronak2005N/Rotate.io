@@ -33,6 +33,8 @@ export class WorldMap {
     const centerY = Math.floor(this.height / 2);
     const spawnRadius = 5;
 
+    this.addBushGardens(tiles, centerX, centerY, spawnRadius + 2);
+
     for (let dy = -spawnRadius; dy <= spawnRadius; dy++) {
       for (let dx = -spawnRadius; dx <= spawnRadius; dx++) {
         const tx = centerX + dx;
@@ -44,6 +46,50 @@ export class WorldMap {
     }
 
     return tiles;
+  }
+
+  private addBushGardens(
+    tiles: TerrainType[][],
+    centerX: number,
+    centerY: number,
+    protectedRadius: number
+  ): void {
+    const gardenCount = Math.max(16, Math.floor((this.width * this.height) / 650));
+    const protectedRadiusSq = protectedRadius * protectedRadius;
+
+    for (let i = 0; i < gardenCount; i++) {
+      const radius = this.randomInt(2, 4);
+      const cx = this.randomInt(radius + 1, this.width - radius - 2);
+      const cy = this.randomInt(radius + 1, this.height - radius - 2);
+
+      const dxCenter = cx - centerX;
+      const dyCenter = cy - centerY;
+      if (dxCenter * dxCenter + dyCenter * dyCenter < protectedRadiusSq) {
+        continue;
+      }
+
+      for (let y = cy - radius; y <= cy + radius; y++) {
+        if (y < 0 || y >= this.height) continue;
+
+        for (let x = cx - radius; x <= cx + radius; x++) {
+          if (x < 0 || x >= this.width) continue;
+          if (tiles[y][x] !== TerrainType.GRASS) continue;
+
+          const nx = (x - cx) / Math.max(1, radius);
+          const ny = (y - cy) / Math.max(1, radius);
+          const distanceSq = nx * nx + ny * ny;
+          const edgeNoise = Math.random() * 0.35;
+
+          if (distanceSq <= 1 + edgeNoise) {
+            tiles[y][x] = TerrainType.BUSH;
+          }
+        }
+      }
+    }
+  }
+
+  private randomInt(min: number, max: number): number {
+    return min + Math.floor(Math.random() * (max - min + 1));
   }
 
   private generateTile(x: number, y: number): TerrainType {
@@ -122,6 +168,8 @@ export class WorldMap {
         return TERRAIN_SPEED_MULTIPLIER.GRASS;
       case TerrainType.WATER:
         return TERRAIN_SPEED_MULTIPLIER.WATER;
+      case TerrainType.BUSH:
+        return TERRAIN_SPEED_MULTIPLIER.BUSH;
       case TerrainType.ROCK:
         return TERRAIN_SPEED_MULTIPLIER.ROCK;
       default:

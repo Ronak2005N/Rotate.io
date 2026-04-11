@@ -26,6 +26,41 @@ import {
 
 type MessageHandler = (message: ServerMessage) => void;
 
+const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+
+const normalizeWebSocketUrl = (value: string): string => {
+  const trimmed = value.trim();
+
+  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('http://')) {
+    return `ws://${trimmed.slice('http://'.length)}`;
+  }
+
+  if (trimmed.startsWith('https://')) {
+    return `wss://${trimmed.slice('https://'.length)}`;
+  }
+
+  return `wss://${trimmed}`;
+};
+
+const resolveServerUrl = (): string => {
+  const configuredServerUrl = import.meta.env.VITE_SERVER_URL?.trim();
+  if (configuredServerUrl) {
+    return normalizeWebSocketUrl(configuredServerUrl);
+  }
+
+  const { protocol, hostname, host } = window.location;
+  if (!LOCALHOST_HOSTNAMES.has(hostname)) {
+    const wsProtocol = protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProtocol}//${host}`;
+  }
+
+  return `ws://localhost:${WS_PORT}`;
+};
+
 export class NetworkManager {
   private socket: WebSocket | null = null;
   private messageHandlers: Map<MessageType, MessageHandler[]> = new Map();
@@ -44,7 +79,7 @@ export class NetworkManager {
     });
   }
 
-  public async connect(serverUrl: string = `ws://localhost:${WS_PORT}`): Promise<void> {
+  public async connect(serverUrl: string = resolveServerUrl()): Promise<void> {
     if (this.socket && this.connected && this.socket.readyState === WebSocket.OPEN) {
       return;
     }

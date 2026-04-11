@@ -24,15 +24,18 @@ interface Client {
 
 export class NetworkServer {
   private readonly wss: WebSocketServer;
+  private readonly port: number;
   private readonly clients: Map<string, Client> = new Map();
   private readonly gameServer: GameServer;
 
   constructor(gameServer: GameServer) {
     this.gameServer = gameServer;
-    this.wss = new WebSocketServer({ port: WS_PORT });
+    const configuredPort = Number(process.env.PORT ?? WS_PORT);
+    this.port = Number.isFinite(configuredPort) && configuredPort > 0 ? configuredPort : WS_PORT;
+    this.wss = new WebSocketServer({ port: this.port });
 
     this.wss.on('connection', this.handleConnection.bind(this));
-    console.log(`WebSocket server running on port ${WS_PORT}`);
+    console.log(`WebSocket server running on port ${this.port}`);
   }
 
   public sendToClient(clientId: string, message: ServerMessage): void {

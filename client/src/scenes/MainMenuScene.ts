@@ -56,7 +56,7 @@ export class MainMenuScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.nameInput = this.add.dom(this.cameras.main.width / 2, 210).createFromHTML(
-      '<input type="text" maxlength="20" placeholder="Enter your name" style="width:280px;height:40px;padding:8px 12px;font-size:18px;border-radius:10px;border:2px solid #1e6f8f;background:#f3f8fb;color:#0f2a3a;" />'
+      '<input id="player-name" name="playerName" type="text" maxlength="20" placeholder="Enter your name" style="width:280px;height:40px;padding:8px 12px;font-size:18px;border-radius:10px;border:2px solid #1e6f8f;background:#f3f8fb;color:#0f2a3a;" />'
     );
 
     this.createActionButton(220, 340, 380, 52, 0x145a73, 'Play Multiplayer (Quick Join)', async () => {
